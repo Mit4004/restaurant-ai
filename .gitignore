@@ -1,0 +1,45 @@
+# Dependency directories
+node_modules/
+jspm_packages/
+
+# Build outputs
+dist/
+build/
+.vercel/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+.env.development
+.env.production
+
+# ML Pipeline Data (Generated files)
+backend/data/*.json
+backend/ml/python/__pycache__/
+backend/ml/python/*.pyc
+
+# IDE configs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+thumbs.db
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Ignore dataset source files
+datasets/*.csv
+datasets/*.xlsx
+datasets/*.zip
+datasets/*.gz
+
+# But do NOT ignore the database schema
+!datasets/*.sql
+
