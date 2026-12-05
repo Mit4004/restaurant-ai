@@ -7,16 +7,17 @@ A full-stack system that tells restaurant owners **what to charge, what to bundl
 ## What it does
 
 **For the owner (admin account)**
-- **Dashboard** — revenue, profit, average order value and order volume for your restaurant, benchmarked against the wider market.
+- **Dashboard** — revenue, profit, average order value and order volume for your restaurant, benchmarked against the wider market, plus live MongoDB order KPIs and quick-action order cards.
 - **Menu intelligence** — every dish scored on margin, volume and popularity, then classified on the Boston Matrix (Star / Plow Horse / Puzzle / Dog).
-- **Price optimizer** — a raise / lower / bundle / hold recommendation per dish, with the reasoning and the estimated profit impact.
-- **Combos** — pairs that already sell together, discovered by market-basket analysis, with lift and suggested combo price.
-- **Order monitor** — live feed of voice, kiosk and POS orders with kitchen-ticket (KOT) view and status progression.
-- **Menu setup** — add and remove dishes; changes sync straight to the voice and kiosk ordering flows.
+- **Price optimizer** — a raise / lower / bundle / hold recommendation per dish with reasoning, estimated profit impact, and one-click **Apply ₹** to update the live menu.
+- **Combos** — pairs discovered by market-basket analysis plus **live store combos** computed from your MongoDB orders.
+- **Order monitor** — real-time SSE feed (with polling fallback) of voice, kiosk and POS orders, print-ready KOTs, and status progression (`Confirmed → Preparing → Ready → Served`).
+- **Menu setup** — add, edit, and remove dishes per restaurant; changes sync straight to the voice and kiosk ordering flows.
 
 **For the customer (user account)**
-- **Voice ordering** — speak an order in English, Hindi, Hinglish or Gujarati; it resolves quantities, modifiers and ambiguous items ("which pizza?").
-- **Digital menu** — browse by category and build an order by tapping, with AI combo suggestions at checkout.
+- **Store picker** — choose from active restaurants in the app before ordering.
+- **Voice ordering** — speak or type an order in English, Hindi, Hinglish or Gujarati; resolves quantities, per-item modifiers, ambiguities ("which pizza?"), and cart intents (`add`, `remove`, `update`, `confirm`) with optional TTS voice feedback.
+- **Digital menu** — browse by category, build an order by tapping with AI combo upsells, and track live order status after checkout.
 
 ---
 
@@ -39,6 +40,12 @@ Create `backend/.env`:
 PORT=3001
 JWT_SECRET=any_long_random_string
 MONGO_URI=mongodb://127.0.0.1:27017/restaurant-ai
+
+# Optional: enables Gemini-powered natural language voice parsing (falls back to local NLP if unset)
+GEMINI_API_KEY=
+
+# Optional: gates Owner (admin) registration when set
+ADMIN_INVITE_CODE=
 ```
 
 For MongoDB Atlas, use your `mongodb+srv://…` URI instead.
@@ -133,17 +140,18 @@ restaurant-ai/
 │
 ├── backend/
 │   ├── server.js                     # Express entry point (port 3001)
-│   ├── middleware/auth.js            # JWT verification
-│   ├── models/                       # User, MenuItem (Mongoose)
+│   ├── middleware/auth.js            # JWT verification + requireAdmin + optionalAuth
+│   ├── models/                       # User, MenuItem, Order (Mongoose)
 │   ├── routes/
 │   │   ├── auth.js                   # POST /api/auth/register|login
-│   │   ├── analytics.js              # GET  /api/analytics/*
-│   │   ├── combos.js                 # GET  /api/combos
+│   │   ├── analytics.js              # GET  /api/analytics/* (incl. live order merge)
+│   │   ├── combos.js                 # GET  /api/combos & /api/combos/store
 │   │   ├── pricing.js                # GET  /api/pricing
-│   │   ├── menu.js                   # CRUD /api/menu
+│   │   ├── menu.js                   # CRUD /api/menu + GET /api/menu/restaurants
 │   │   ├── voice.js                  # POST /api/voice/parse|upsell|confirm
-│   │   └── orders.js                 # GET/POST/PATCH /api/orders
+│   │   └── orders.js                 # GET/POST/PATCH /api/orders + /stream (SSE)
 │   ├── scripts/seedMenu.js           # loads data/menu.json into MongoDB
+│   ├── tests/                        # node --test integration & edge-case suites
 │   ├── ml/python/
 │   │   ├── pipeline.py               # master orchestrator
 │   │   ├── revenue_engine.py         # margin, velocity, Boston Matrix
@@ -182,7 +190,7 @@ Every suggestion is floored at cost recovery and rounded to a menu-friendly ₹5
 
 **Sentiment Analysis** — TextBlob polarity per dish, falling back to a rating proxy; feeds the popularity score.
 
-**Voice Copilot** — Hinglish/Hindi/Gujarati keyword map (including native script), word-to-number conversion, modifier extraction, ambiguity detection ("which pizza?"), and Fuse.js fuzzy matching against the live MongoDB menu. Browser speech capture via the Web Speech API.
+**Voice Copilot** — Hybrid Gemini (`gemini-2.5-flash`) + local Hinglish/Hindi/Gujarati NLP & Fuse.js fallback against the live MongoDB menu; handles quantities, per-clause modifiers, ambiguity detection ("which pizza?"), and cart intents (`add`, `remove`, `update_qty`, `confirm`). Browser speech capture via Web Speech API with optional Web Speech Synthesis TTS feedback.
 
 ---
 
@@ -221,23 +229,38 @@ Tokens live in both `frontend/src/index.css` (CSS custom properties) and `fronte
 | GET    | `/api/analytics/menu`             | JWT  | Per-dish analytics for your store   |
 | GET    | `/api/analytics/trends`           | JWT  | 30-day revenue/profit curve         |
 | GET    | `/api/pricing`                    | JWT  | Price recommendations, top 100      |
-| GET    | `/api/combos`                     | —    | Combo rules by profit uplift        |
-| GET    | `/api/combos/top`                 | —    | Top 5 by lift                       |
-| GET    | `/api/menu`                       | —    | All menu items                      |
-| POST   | `/api/menu`                       | —    | Add a menu item                     |
-| PUT    | `/api/menu/:id`                   | —    | Update a menu item                  |
-| DELETE | `/api/menu/:id`                   | —    | Remove a menu item                  |
-| POST   | `/api/voice/parse`                | —    | Transcript → structured order       |
-| POST   | `/api/voice/upsell`               | —    | Combo suggestions for a cart        |
-| POST   | `/api/voice/confirm`              | —    | Confirm order → KOT                 |
-| GET    | `/api/voice/menu`                 | —    | Live menu for the kiosk picker      |
-| GET    | `/api/orders`                     | —    | All orders (newest first)           |
-| POST   | `/api/orders`                     | —    | Create an order                     |
-| GET    | `/api/orders/:id`                 | —    | Single order                        |
-| GET    | `/api/orders/:id/kot`             | —    | Kitchen order ticket                |
-| PATCH  | `/api/orders/:id/status`          | —    | Update order status                 |
+| GET    | `/api/combos`                     | —          | Market combo rules by profit uplift |
+| GET    | `/api/combos/top`                 | —          | Top 5 market combos by lift         |
+| GET    | `/api/combos/store`               | Optional   | Live combos from MongoDB orders     |
+| GET    | `/api/menu/restaurants`           | —          | Active restaurants in the app       |
+| GET    | `/api/menu`                       | Optional   | Menu items (`?restaurant=`)         |
+| POST   | `/api/menu`                       | JWT (Admin)| Add a menu item                     |
+| PUT    | `/api/menu/:id`                   | JWT (Admin)| Update a menu item                  |
+| DELETE | `/api/menu/:id`                   | JWT (Admin)| Remove a menu item                  |
+| POST   | `/api/voice/parse`                | Optional   | Transcript → structured order/intent|
+| POST   | `/api/voice/upsell`               | —          | Combo suggestions for a cart        |
+| POST   | `/api/voice/confirm`              | Optional   | Confirm order → MongoDB Order + KOT |
+| GET    | `/api/voice/menu`                 | Optional   | Live menu for the kiosk picker      |
+| GET    | `/api/orders/stream`              | JWT (Admin)| Real-time SSE order stream          |
+| GET    | `/api/orders`                     | JWT (Admin)| Store orders (newest first)         |
+| POST   | `/api/orders`                     | Optional   | Create Order + KOT in MongoDB       |
+| GET    | `/api/orders/:id`                 | —          | Single order (live tracking)        |
+| GET    | `/api/orders/:id/kot`             | —          | Kitchen order ticket                |
+| PATCH  | `/api/orders/:id/status`          | JWT (Admin)| Update order status                 |
 
-> Orders are held in memory for the demo, so they reset when the backend restarts.
+> Orders, menus, and users are persisted in MongoDB and scoped by `restaurantName`.
+
+---
+
+## 🧪 Automated Tests
+
+```bash
+# Backend integration & edge-case tests (38 tests)
+node --test backend/tests/*.test.js
+
+# Frontend production build check
+npm --prefix frontend run build
+```
 
 ---
 
