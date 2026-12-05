@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { menu } from '../api';
-import { Plus, Trash2, CheckCircle, Package, IndianRupee, Tag, Settings, AlertCircle } from 'lucide-react';
+import { Plus, Trash2, CheckCircle, Package, IndianRupee, Tag, Settings, AlertCircle, Pencil, X } from 'lucide-react';
 
 const CATEGORIES = ['Pizza', 'Burger', 'Sides', 'Beverage', 'Dessert', 'Starter', 'Pasta', 'Indian'];
 
@@ -14,6 +14,10 @@ export default function ManageMenu() {
 
     const [newItem, setNewItem] = useState(EMPTY_FORM);
     const [isSubmitting, setIsSubmitting] = useState(false);
+
+    const [editingItem, setEditingItem] = useState(null);
+    const [editError, setEditError] = useState('');
+    const [isUpdating, setIsUpdating] = useState(false);
 
     useEffect(() => { loadMenu(); }, []);
 
@@ -72,6 +76,50 @@ export default function ManageMenu() {
             }
         } catch (err) {
             setError(err.response?.data?.error || 'Failed to delete item.');
+        }
+    };
+
+    const startEditItem = (item) => {
+        setEditError('');
+        setEditingItem({
+            id: item.id,
+            name: item.name,
+            category: item.category || 'Indian',
+            price: String(item.price),
+            cost: String(item.cost ?? 0),
+        });
+    };
+
+    const handleUpdateItem = async (e) => {
+        e.preventDefault();
+        if (!editingItem) return;
+        setEditError('');
+
+        const price = Number(editingItem.price);
+        const cost = Number(editingItem.cost);
+
+        if (!editingItem.name.trim()) return setEditError('Give the dish a name.');
+        if (!(price > 0)) return setEditError('Selling price must be greater than zero.');
+        if (!(cost >= 0)) return setEditError('Cost must be zero or more.');
+        if (cost >= price) return setEditError('Cost is at or above the selling price — this dish would lose money.');
+
+        try {
+            setIsUpdating(true);
+            const response = await menu.update(editingItem.id, {
+                name: editingItem.name.trim(),
+                category: editingItem.category,
+                price,
+                cost,
+            });
+
+            if (response.success && response.item) {
+                setItems(prev => prev.map(i => (i.id === editingItem.id ? response.item : i)));
+                setEditingItem(null);
+            }
+        } catch (err) {
+            setEditError(err.response?.data?.error || 'Failed to update item.');
+        } finally {
+            setIsUpdating(false);
         }
     };
 
@@ -222,12 +270,20 @@ export default function ManageMenu() {
                                                     cost ₹{item.cost} · {marginPct(item)}% margin
                                                 </p>
                                             </div>
-                                            <button
-                                                onClick={() => handleDeleteItem(item.id, item.name)}
-                                                aria-label={`Delete ${item.name}`}
-                                                className="w-8 h-8 rounded-lg bg-sand text-ink-mute hover:bg-chili-soft hover:text-chili flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 focus:opacity-100">
-                                                <Trash2 size={14} />
-                                            </button>
+                                            <div className="flex items-center gap-2">
+                                                <button
+                                                    onClick={() => startEditItem(item)}
+                                                    aria-label={`Edit ${item.name}`}
+                                                    className="w-8 h-8 rounded-lg bg-sand text-ink-mute hover:bg-saffron-soft hover:text-saffron-dark flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 focus:opacity-100">
+                                                    <Pencil size={14} />
+                                                </button>
+                                                <button
+                                                    onClick={() => handleDeleteItem(item.id, item.name)}
+                                                    aria-label={`Delete ${item.name}`}
+                                                    className="w-8 h-8 rounded-lg bg-sand text-ink-mute hover:bg-chili-soft hover:text-chili flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 focus:opacity-100">
+                                                    <Trash2 size={14} />
+                                                </button>
+                                            </div>
                                         </div>
                                     </div>
                                 ))
@@ -236,6 +292,79 @@ export default function ManageMenu() {
                     </div>
                 </div>
             </div>
+
+            {/* Edit Dish Modal */}
+            {editingItem && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 backdrop-blur-xs p-4">
+                    <div className="card p-6 w-full max-w-md space-y-4" style={{ boxShadow: 'var(--shadow-lift)' }}>
+                        <div className="flex items-center justify-between">
+                            <h3 className="text-base font-bold text-ink flex items-center gap-2">
+                                <Pencil size={16} className="text-clay" /> Edit dish
+                            </h3>
+                            <button type="button" onClick={() => setEditingItem(null)}
+                                aria-label="Close edit modal"
+                                className="w-8 h-8 rounded-lg bg-sand text-ink-mute hover:text-ink flex items-center justify-center">
+                                <X size={15} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleUpdateItem} className="space-y-4">
+                            <div>
+                                <label className="eyebrow block mb-1.5">Dish name</label>
+                                <input type="text" required
+                                    value={editingItem.name}
+                                    onChange={e => setEditingItem({ ...editingItem, name: e.target.value })}
+                                    className="field" />
+                            </div>
+
+                            <div>
+                                <label className="eyebrow block mb-1.5">Category</label>
+                                <select value={editingItem.category}
+                                    onChange={e => setEditingItem({ ...editingItem, category: e.target.value })}
+                                    className="field">
+                                    {CATEGORIES.includes(editingItem.category) ? null : (
+                                        <option value={editingItem.category}>{editingItem.category}</option>
+                                    )}
+                                    {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                                </select>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label className="eyebrow block mb-1.5">Sell at (₹)</label>
+                                    <input type="number" required min="1"
+                                        value={editingItem.price}
+                                        onChange={e => setEditingItem({ ...editingItem, price: e.target.value })}
+                                        className="field" />
+                                </div>
+                                <div>
+                                    <label className="eyebrow block mb-1.5">Costs you (₹)</label>
+                                    <input type="number" required min="0"
+                                        value={editingItem.cost}
+                                        onChange={e => setEditingItem({ ...editingItem, cost: e.target.value })}
+                                        className="field" />
+                                </div>
+                            </div>
+
+                            {editError && (
+                                <p className="text-xs font-medium text-chili bg-chili-soft border border-chili/20 rounded-xl px-3.5 py-2.5">
+                                    {editError}
+                                </p>
+                            )}
+
+                            <div className="flex gap-2 justify-end pt-1">
+                                <button type="button" onClick={() => setEditingItem(null)} className="btn btn-ghost">
+                                    Cancel
+                                </button>
+                                <button type="submit" disabled={isUpdating} className="btn btn-primary">
+                                    <CheckCircle size={15} />
+                                    {isUpdating ? 'Saving…' : 'Save changes'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

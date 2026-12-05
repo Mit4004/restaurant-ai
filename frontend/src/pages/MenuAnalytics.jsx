@@ -30,8 +30,13 @@ export default function MenuAnalytics() {
     useEffect(() => {
         analytics.getMenu()
             .then(data => {
-                setItems(data.items || []);
-                setCategories(['All', ...(data.category_summary || []).map(c => c.category)]);
+                const list = data.items || [];
+                setItems(list);
+                const itemCats = list.map(i => i.category).filter(Boolean);
+                const sourceCats = itemCats.length > 0
+                    ? itemCats
+                    : (data.category_summary || []).map(c => c.category).filter(Boolean);
+                setCategories(['All', ...new Set(sourceCats)]);
             })
             .catch(err => setError(err.response?.data?.error || 'Could not load menu analytics.'))
             .finally(() => setLoading(false));
@@ -121,8 +126,8 @@ export default function MenuAnalytics() {
                                 [...Array(8)].map((_, i) => (
                                     <tr key={i}><td colSpan="7" className="p-1.5"><div className="skeleton h-10" /></td></tr>
                                 ))
-                            ) : filtered.slice(0, 50).map((item) => (
-                                <tr key={item.item_id}>
+                            ) : filtered.slice(0, 50).map((item, idx) => (
+                                <tr key={`${item.item_id ?? item.item_name}-${item.category}-${idx}`}>
                                     <td>
                                         <span className="text-ink font-bold">{item.item_name}</span>
                                     </td>

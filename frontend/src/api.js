@@ -37,6 +37,7 @@ export const analytics = {
     getRevenue: () => api.get('/analytics/revenue').then(r => r.data),
     getMenu: () => api.get('/analytics/menu').then(r => r.data),
     getTrends: () => api.get('/analytics/trends').then(r => r.data),
+    getRestaurants: () => api.get('/analytics/restaurants').then(r => r.data),
 };
 
 export const pricing = {
@@ -46,6 +47,7 @@ export const pricing = {
 export const combos = {
     getAll: () => api.get('/combos').then(r => r.data),
     getTop: () => api.get('/combos/top').then(r => r.data),
+    getStore: () => api.get('/combos/store').then(r => r.data),
 };
 
 export const orders = {
@@ -58,19 +60,27 @@ export const orders = {
 
 export const voice = {
     // POST /api/voice/parse — turns a spoken/typed sentence into cart items
-    parse: (transcript, language) =>
-        api.post('/voice/parse', { transcript, language }).then(r => r.data),
+    parse: (transcript, language, restaurant, cart) =>
+        api.post('/voice/parse', {
+            transcript,
+            language,
+            ...(restaurant ? { restaurant } : {}),
+            ...(cart ? { cart } : {}),
+        }).then(r => r.data),
     // POST /api/voice/upsell — combo suggestions for the current cart
     upsell: (cartItems) =>
         api.post('/voice/upsell', { cart_items: cartItems }).then(r => r.data),
     // POST /api/voice/confirm — generates the Kitchen Order Ticket
     confirm: (payload) => api.post('/voice/confirm', payload).then(r => r.data),
     // GET /api/voice/menu — live menu for the kiosk picker
-    getMenu: () => api.get('/voice/menu').then(r => r.data),
+    getMenu: (restaurant) =>
+        api.get('/voice/menu', restaurant ? { params: { restaurant } } : undefined).then(r => r.data),
 };
 
 export const menu = {
-    getAll: () => api.get('/menu').then(r => r.data),
+    getAll: (restaurant) =>
+        api.get('/menu', restaurant ? { params: { restaurant } } : undefined).then(r => r.data),
+    getRestaurants: () => api.get('/menu/restaurants').then(r => r.data),
     create: (data) => api.post('/menu', data).then(r => r.data),
     update: (id, data) => api.put(`/menu/${id}`, data).then(r => r.data),
     delete: (id) => api.delete(`/menu/${id}`).then(r => r.data),

@@ -1,9 +1,17 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useContext } from 'react';
 import {
     ShoppingCart, Trash2, CheckCircle, Sparkles, X, Pizza, Sandwich,
-    Utensils, Coffee, IceCream, ChefHat, Plus, Minus, ArrowRight, Soup
+    Utensils, Coffee, IceCream, ChefHat, Plus, Minus, ArrowRight, Soup, Store
 } from 'lucide-react';
 import { voice as voiceApi, orders as ordersApi } from '../api';
+import { AuthContext } from '../context/AuthContext';
+
+const ORDER_STEPS = [
+    { key: 'CONFIRMED', label: 'Confirmed' },
+    { key: 'PREPARING', label: 'Preparing' },
+    { key: 'READY', label: 'Ready' },
+    { key: 'SERVED', label: 'Served' },
+];
 
 const CATEGORY_ICONS = {
     Pizza: Pizza,
@@ -30,11 +38,16 @@ const CATEGORY_TILE = {
 const DEFAULT_TILE = { bg: 'linear-gradient(135deg,#F3EBDF,#E8DDCC)', fg: '#6B5749' };
 
 export default function VisualMenu() {
+    const { user, selectedRestaurant } = useContext(AuthContext);
     const [menuItems, setMenuItems] = useState([]);
     const [menuLoading, setMenuLoading] = useState(true);
     const [cart, setCart] = useState([]);
     const [upsells, setUpsells] = useState([]);
     const [confirmedKOT, setConfirmedKOT] = useState(null);
+    const [confirmedOrder, setConfirmedOrder] = useState(null);
+    const [orderStatus, setOrderStatus] = useState('CONFIRMED');
+    const [tableNumber, setTableNumber] = useState('');
+    const [customerName, setCustomerName] = useState(() => user?.name || '');
     const [isProcessing, setIsProcessing] = useState(false);
     const [message, setMessage] = useState('');
 
@@ -42,11 +55,31 @@ export default function VisualMenu() {
     const [isCartOpen, setIsCartOpen] = useState(false);
 
     useEffect(() => {
-        voiceApi.getMenu()
+        setMenuLoading(true);
+        voiceApi.getMenu(selectedRestaurant)
             .then(data => setMenuItems(Array.isArray(data) ? data : []))
             .catch(() => setMessage('Could not load the menu. Is the backend running?'))
             .finally(() => setMenuLoading(false));
-    }, []);
+    }, [selectedRestaurant]);
+
+    // Poll live order status every 5s while order is active
+    useEffect(() => {
+        const orderId = confirmedOrder?.order_id || confirmedOrder?._id || confirmedKOT?.order_id;
+        if (!orderId) return;
+        if (orderStatus === 'SERVED' || orderStatus === 'CANCELLED') return;
+
+        const timer = setInterval(async () => {
+            try {
+                const updated = await ordersApi.getOne(orderId);
+                const nextStatus = updated?.status || updated?.order?.status;
+                if (nextStatus) setOrderStatus(nextStatus);
+            } catch {
+                // ignore transient polling errors
+            }
+        }, 5000);
+
+        return () => clearInterval(timer);
+    }, [confirmedOrder, confirmedKOT, orderStatus]);
 
     const refreshUpsells = useCallback(async (currentCart) => {
         if (!currentCart.length) return setUpsells([]);
@@ -68,12 +101,12 @@ export default function VisualMenu() {
         const existing = cart.findIndex(i => i.item === menuItem.name);
         const next = existing >= 0
             ? cart.map((i, idx) => idx === existing ? { ...i, qty: i.qty + 1 } : i)
-            : [...cart, { item: menuItem.name, qty: 1, price: menuItem.price }];
+            : [...cart, { item_id: menuItem.id || menuItem._id, item: menuItem.name, qty: 1, price: menuItem.price }];
         applyCart(next);
     };
 
     const addUpsell = (itemName) => {
-        const menuItem = menuItems.find(m => m.name === itemName);
+        const menuItem = menuItems.find(m => (m.name || '').toLowerCase() === (itemName || '').toLowerCase());
         if (!menuItem) return;
         addItem(menuItem);
     };
@@ -89,17 +122,26 @@ export default function VisualMenu() {
         setIsProcessing(true);
         setMessage('');
         try {
-            const result = await voiceApi.confirm({ cart_items: cart, source: 'KIOSK_ORDER' });
-            if (result.success) {
-                setConfirmedKOT(result.kot);
+            const result = await ordersApi.create({
+                items: cart.map(i => ({
+                    item_id: i.item_id,
+                    item: i.item,
+                    qty: i.qty,
+                    price: i.price,
+                })),
+                table_number: tableNumber.trim() || undefined,
+                customer_name: customerName.trim() || undefined,
+                restaurantName: selectedRestaurant,
+                source: 'KIOSK_ORDER',
+            });
+            if (result?.success || result?.order || result?.kot) {
+                setConfirmedKOT(result.kot || result.order);
+                setConfirmedOrder(result.order || null);
+                setOrderStatus(result.order?.status || 'CONFIRMED');
                 setUpsells([]);
-                await ordersApi.create({
-                    items: cart.map(i => ({ item: i.item, qty: i.qty, price: i.price })),
-                    source: 'KIOSK_ORDER',
-                });
             }
-        } catch {
-            setMessage('Failed to place the order. Please try again.');
+        } catch (err) {
+            setMessage(err?.response?.data?.error || 'Failed to place the order. Please try again.');
         } finally {
             setIsProcessing(false);
         }
@@ -109,6 +151,8 @@ export default function VisualMenu() {
         setCart([]);
         setUpsells([]);
         setConfirmedKOT(null);
+        setConfirmedOrder(null);
+        setOrderStatus('CONFIRMED');
         setIsCartOpen(false);
     };
 
@@ -117,7 +161,7 @@ export default function VisualMenu() {
     const finalTotal = cartTotal + cartTax;
     const totalItems = cart.reduce((s, i) => s + i.qty, 0);
 
-    const categories = ['All', ...new Set(menuItems.map(i => i.category))];
+    const categories = ['All', ...new Set(menuItems.map(i => i.category).filter(Boolean))];
     const filteredMenu = activeCategory === 'All'
         ? menuItems
         : menuItems.filter(i => i.category === activeCategory);
@@ -129,7 +173,12 @@ export default function VisualMenu() {
                 style={{ background: 'rgba(251,247,240,0.92)', backdropFilter: 'blur(16px)' }}>
                 <div className="max-w-7xl mx-auto flex flex-col gap-4">
                     <div>
-                        <h2 className="text-2xl font-extrabold text-ink tracking-tight">Our menu</h2>
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                            <h2 className="text-2xl font-extrabold text-ink tracking-tight">Our menu</h2>
+                            <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-surface border border-line text-ink-soft">
+                                <Store size={12} className="text-clay" /> {selectedRestaurant}
+                            </span>
+                        </div>
                         <p className="text-sm text-ink-soft mt-0.5">Tap a dish to add it to your order.</p>
                     </div>
 
@@ -168,13 +217,13 @@ export default function VisualMenu() {
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                        {filteredMenu.map(item => {
+                        {filteredMenu.map((item, idx) => {
                             const tile = CATEGORY_TILE[item.category] || DEFAULT_TILE;
                             const Icon = CATEGORY_ICONS[item.category] || ChefHat;
                             const inCart = cart.find(c => c.item === item.name);
 
                             return (
-                                <div key={item.id}
+                                <div key={item._id || `${item.id}-${item.name}-${idx}`}
                                     className="card kpi-hover overflow-hidden flex flex-col">
                                     {/* Illustrative tile */}
                                     <div className="h-32 flex flex-col items-center justify-center relative"
@@ -252,6 +301,47 @@ export default function VisualMenu() {
                                     <p className="text-sm text-ink-soft mt-3">
                                         We've sent it to the kitchen. Collect from the counter shortly.
                                     </p>
+
+                                    {/* Live order-status stepper */}
+                                    {orderStatus === 'CANCELLED' ? (
+                                        <div className="mt-4 px-3 py-2 rounded-xl bg-chili-soft border border-chili/25 text-chili text-xs font-bold">
+                                            Order Cancelled
+                                        </div>
+                                    ) : (
+                                        <div className="mt-5 py-2">
+                                            <div className="flex items-center justify-between gap-1">
+                                                {ORDER_STEPS.map((step, idx) => {
+                                                    const activeIdx = Math.max(0, ORDER_STEPS.findIndex(s => s.key === orderStatus));
+                                                    const done = idx <= activeIdx;
+                                                    const current = idx === activeIdx;
+                                                    return (
+                                                        <React.Fragment key={step.key}>
+                                                            <div className="flex flex-col items-center gap-1 flex-1 min-w-0">
+                                                                <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-extrabold transition-all ${
+                                                                    done
+                                                                        ? 'bg-basil text-white'
+                                                                        : 'bg-surface text-ink-mute border border-line'
+                                                                } ${current ? 'ring-4 ring-basil/20' : ''}`}>
+                                                                    {idx + 1}
+                                                                </div>
+                                                                <span className={`text-[11px] font-bold truncate ${
+                                                                    done ? 'text-basil' : 'text-ink-mute'
+                                                                }`}>
+                                                                    {step.label}
+                                                                </span>
+                                                            </div>
+                                                            {idx < ORDER_STEPS.length - 1 && (
+                                                                <div className={`h-0.5 flex-1 -mt-4 rounded ${
+                                                                    idx < activeIdx ? 'bg-basil' : 'bg-line'
+                                                                }`} />
+                                                            )}
+                                                        </React.Fragment>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+
                                     <p className="text-base font-extrabold text-ink mt-4">
                                         Total paid ₹{confirmedKOT.total}
                                     </p>
@@ -336,12 +426,30 @@ export default function VisualMenu() {
 
                         {/* Checkout */}
                         {cart.length > 0 && !confirmedKOT && (
-                            <div className="p-5 border-t border-line bg-surface">
+                            <div className="p-5 border-t border-line bg-surface space-y-3">
+                                <div className="grid grid-cols-2 gap-2.5">
+                                    <input
+                                        type="text"
+                                        value={tableNumber}
+                                        onChange={e => setTableNumber(e.target.value)}
+                                        placeholder="Table # (optional)"
+                                        aria-label="Table number"
+                                        className="field text-xs py-2"
+                                    />
+                                    <input
+                                        type="text"
+                                        value={customerName}
+                                        onChange={e => setCustomerName(e.target.value)}
+                                        placeholder="Your name (optional)"
+                                        aria-label="Customer name"
+                                        className="field text-xs py-2"
+                                    />
+                                </div>
                                 <button onClick={confirmOrder} disabled={isProcessing}
                                     className="btn btn-primary w-full py-4 text-base">
                                     {isProcessing ? 'Placing order…' : <>Checkout · ₹{finalTotal} <ArrowRight size={17} /></>}
                                 </button>
-                                {message && <p className="text-xs text-center text-chili mt-3 font-medium">{message}</p>}
+                                {message && <p className="text-xs text-center text-chili mt-1 font-medium">{message}</p>}
                             </div>
                         )}
                     </div>

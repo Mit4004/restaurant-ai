@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { pricing } from '../api';
+import { pricing, menu as menuApi } from '../api';
 import {
     TrendingUp, TrendingDown, RefreshCw, Minus, Package,
-    Zap, Star, IndianRupee, ArrowRight
+    Zap, Star, IndianRupee, ArrowRight, CheckCircle
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 
@@ -34,6 +34,22 @@ const FILTERS = [
 
 const inr = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 
+const VALID_MENU_CATEGORIES = ['Pizza', 'Burger', 'Sides', 'Beverage', 'Dessert', 'Starter', 'Pasta', 'Indian'];
+
+function normalizeMenuCategory(rawCategory = '', itemName = '') {
+    const exact = VALID_MENU_CATEGORIES.find(c => c.toLowerCase() === rawCategory.trim().toLowerCase());
+    if (exact) return exact;
+    const text = `${rawCategory} ${itemName}`.toLowerCase();
+    if (/pizza|margherita|pepperoni|farmhouse|crust|mania/.test(text)) return 'Pizza';
+    if (/burger|whopper|patty/.test(text)) return 'Burger';
+    if (/pasta|penne|spaghetti|mac|lasagna/.test(text)) return 'Pasta';
+    if (/coke|pepsi|cola|drink|shake|coffee|tea|juice|lassi|beverage|mojito|water|soda/.test(text)) return 'Beverage';
+    if (/dessert|cake|brownie|ice cream|lava|gulab|jamun|sweet|halwa|pastry|mousse/.test(text)) return 'Dessert';
+    if (/starter|tikka|kebab|wings|nugget|paneer chilli|manchurian|roll|chaap/.test(text)) return 'Starter';
+    if (/garlic bread|fries|dip|side|bread|taco|parcel|nachos|rings/.test(text)) return 'Sides';
+    return 'Indian';
+}
+
 function StatCard({ label, value, caption, color, icon: Icon }) {
     return (
         <motion.div variants={cardVariants} className="card kpi-hover p-5">
@@ -52,6 +68,9 @@ function StatCard({ label, value, caption, color, icon: Icon }) {
 
 export default function PricingPage() {
     const [suggestions, setSuggestions] = useState([]);
+    const [menuItems, setMenuItems] = useState([]);
+    const [appliedIds, setAppliedIds] = useState(() => new Set());
+    const [applyingId, setApplyingId] = useState(null);
     const [filter, setFilter] = useState('all');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -59,13 +78,59 @@ export default function PricingPage() {
     const loadData = () => {
         setLoading(true);
         setError('');
-        pricing.getAll()
-            .then(data => setSuggestions(data || []))
+        Promise.all([
+            pricing.getAll(),
+            menuApi.getAll().catch(() => [])
+        ])
+            .then(([data, mItems]) => {
+                setSuggestions(data || []);
+                setMenuItems(Array.isArray(mItems) ? mItems : []);
+            })
             .catch(err => setError(err.response?.data?.error || 'Could not load pricing suggestions.'))
             .finally(() => setLoading(false));
     };
 
     useEffect(loadData, []);
+
+    const handleApplyPrice = async (s) => {
+        const targetPrice = Math.max(1, Math.round(Number(s.suggested_price) || 0));
+        const key = s.item_id ?? s.item_name;
+        setApplyingId(key);
+        setError('');
+        try {
+            const existing = menuItems.find(
+                m => String(m.id) === String(s.item_id) ||
+                    (m.name || '').trim().toLowerCase() === (s.item_name || '').trim().toLowerCase()
+            );
+
+            if (existing) {
+                const res = await menuApi.update(existing.id, { price: targetPrice });
+                const updated = res?.item || { ...existing, price: targetPrice };
+                setMenuItems(prev => prev.map(m => (m.id === existing.id ? updated : m)));
+            } else {
+                const estCost = Math.max(0, Math.min(targetPrice - 1, Math.round((s.current_price || targetPrice) * 0.5)));
+                const res = await menuApi.create({
+                    name: s.item_name,
+                    category: normalizeMenuCategory(s.category, s.item_name),
+                    price: targetPrice,
+                    cost: estCost,
+                });
+                if (res?.item) {
+                    setMenuItems(prev => [...prev, res.item]);
+                }
+            }
+
+            setAppliedIds(prev => {
+                const next = new Set(prev);
+                next.add(key);
+                return next;
+            });
+        } catch (err) {
+            setError(err.response?.data?.error || `Failed to apply price for ${s.item_name}.`);
+        } finally {
+            setApplyingId(null);
+        }
+    };
 
     const filtered = filter === 'all' ? suggestions : suggestions.filter(s => s.action === filter);
 
@@ -145,18 +210,24 @@ export default function PricingPage() {
                                 <th className="text-center">Recommendation</th>
                                 <th className="text-right">Profit impact</th>
                                 <th>Why</th>
+                                <th className="text-right">Action</th>
                             </tr>
                         </thead>
                         <tbody>
                             {loading ? (
                                 [...Array(6)].map((_, i) => (
-                                    <tr key={i}><td colSpan="5" className="p-1.5"><div className="skeleton h-14" /></td></tr>
+                                    <tr key={i}><td colSpan="6" className="p-1.5"><div className="skeleton h-14" /></td></tr>
                                 ))
-                            ) : filtered.slice(0, 40).map((s) => {
+                            ) : filtered.slice(0, 40).map((s, idx) => {
                                 const meta = ACTION_META[s.action] || ACTION_META.maintain;
                                 const ActionIcon = meta.icon;
+                                const key = s.item_id ?? s.item_name;
+                                const rowKey = `${key}-${s.item_name}-${idx}`;
+                                const isApplied = appliedIds.has(key);
+                                const isApplying = applyingId === key;
+                                const roundedSuggested = Math.round(Number(s.suggested_price) || 0);
                                 return (
-                                    <tr key={s.item_id}>
+                                    <tr key={rowKey}>
                                         <td>
                                             <div className="flex flex-col">
                                                 <span className="text-ink font-bold flex items-center gap-1.5">
@@ -209,6 +280,22 @@ export default function PricingPage() {
                                                 <Zap size={12} className="text-saffron mt-0.5 flex-shrink-0" />
                                                 <p className="text-xs text-ink-soft leading-relaxed">{s.rationale}</p>
                                             </div>
+                                        </td>
+
+                                        <td className="text-right">
+                                            {isApplied ? (
+                                                <span className="badge badge-increase whitespace-nowrap">
+                                                    <CheckCircle size={11} /> Applied
+                                                </span>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    disabled={isApplying}
+                                                    onClick={() => handleApplyPrice(s)}
+                                                    className="btn btn-primary text-xs py-1.5 px-3 whitespace-nowrap">
+                                                    {isApplying ? 'Applying…' : `Apply ₹${roundedSuggested}`}
+                                                </button>
+                                            )}
                                         </td>
                                     </tr>
                                 );

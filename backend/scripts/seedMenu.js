@@ -5,6 +5,7 @@ const fs = require('fs');
 const MenuItem = require('../models/MenuItem');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/restaurant_ai';
+const TARGET_RESTAURANT = process.argv[2] || 'Standard Restaurant';
 
 async function seedMenu() {
     try {
@@ -22,19 +23,35 @@ async function seedMenu() {
             process.exit(0);
         }
 
-        // Clear existing menu items
-        await MenuItem.deleteMany({});
-        console.log('Cleared existing MenuItem collection');
+        // Drop legacy global unique index on `id` if it exists from an older schema
+        try {
+            await MenuItem.collection.dropIndex('id_1');
+            console.log('Dropped legacy id_1 index');
+        } catch (_) {
+            // Index does not exist — safe to ignore
+        }
+
+        await MenuItem.syncIndexes();
+
+        // Clear existing menu items for the target restaurant only
+        await MenuItem.deleteMany({ restaurantName: TARGET_RESTAURANT });
+        console.log(`Cleared existing MenuItem entries for "${TARGET_RESTAURANT}"`);
+
+        const scopedItems = menuItems.map(item => ({
+            ...item,
+            id: String(item.id),
+            restaurantName: TARGET_RESTAURANT
+        }));
 
         // Insert new items
-        await MenuItem.insertMany(menuItems);
-        console.log('Successfully seeded MenuItem collection with menu.json data');
+        await MenuItem.insertMany(scopedItems);
+        console.log(`Successfully seeded ${scopedItems.length} MenuItem entries for "${TARGET_RESTAURANT}"`);
 
-        mongoose.connection.close();
+        await mongoose.connection.close();
         process.exit(0);
     } catch (error) {
         console.error('Error seeding menu:', error);
-        mongoose.connection.close();
+        await mongoose.connection.close();
         process.exit(1);
     }
 }

@@ -271,5 +271,33 @@ select.field { appearance: none; cursor: pointer; }
 .recharts-cartesian-axis-tick text { fill: var(--ink-mute); font-size: 11px; }
 .recharts-default-tooltip { border-radius: 12px !important; }
 
+/* Print KOT ticket */
+@media print {
+  body {
+    background: #fff !important;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .kot-printable,
+  .kot-printable * {
+    visibility: visible;
+  }
+  .kot-printable {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    max-width: 380px;
+    margin: 0;
+    box-shadow: none !important;
+    border: 1px solid #d4d4d4 !important;
+    border-radius: 8px !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+
 /* Emitted last so single-purpose utilities override the component classes above. */
 @tailwind utilities;

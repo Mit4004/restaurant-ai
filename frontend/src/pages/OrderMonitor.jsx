@@ -1,15 +1,19 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useContext } from 'react';
 import {
     ClipboardList, RefreshCw, Mic, Monitor, Clock,
-    CheckCircle, ChefHat, Utensils, Eye
+    CheckCircle, ChefHat, Utensils, Eye, Printer, XCircle
 } from 'lucide-react';
 import { orders as ordersApi } from '../api';
+import { AuthContext } from '../context/AuthContext';
+
+const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 const STATUS_META = {
     CONFIRMED: { color: '#3B5BA5', soft: '#E9EDF7', label: 'Confirmed', Icon: CheckCircle },
     PREPARING: { color: '#E08A3C', soft: '#FDF1E2', label: 'Preparing', Icon: ChefHat },
     READY:     { color: '#2F7D5B', soft: '#E6F2EC', label: 'Ready',     Icon: Utensils },
     SERVED:    { color: '#7A4E7F', soft: '#F3ECF4', label: 'Served',    Icon: CheckCircle },
+    CANCELLED: { color: '#B03A2E', soft: '#FBE9E7', label: 'Cancelled', Icon: XCircle },
 };
 
 const STATUS_FLOW = ['CONFIRMED', 'PREPARING', 'READY', 'SERVED'];
@@ -45,7 +49,8 @@ function SourceBadge({ source }) {
 
 function OrderCard({ order, onStatusChange, onViewKOT, isSelected }) {
     const elapsed = Math.round((Date.now() - new Date(order.timestamp)) / 60000);
-    const nextStatus = STATUS_FLOW[STATUS_FLOW.indexOf(order.status) + 1];
+    const idx = STATUS_FLOW.indexOf(order.status);
+    const nextStatus = idx >= 0 ? STATUS_FLOW[idx + 1] : null;
     const nextMeta = nextStatus ? STATUS_META[nextStatus] : null;
 
     return (
@@ -59,7 +64,7 @@ function OrderCard({ order, onStatusChange, onViewKOT, isSelected }) {
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-ink-mute font-medium">
                     <Clock size={11} />
-                    {elapsed < 1 ? 'Just now' : `${elapsed}m ago`}
+                    {!Number.isFinite(elapsed) || elapsed < 1 ? 'Just now' : `${elapsed}m ago`}
                     <span className="text-line">·</span>
                     <span className="text-ink-soft font-semibold">{order.table_number}</span>
                     <span className="text-line">·</span>
@@ -103,12 +108,14 @@ function OrderCard({ order, onStatusChange, onViewKOT, isSelected }) {
 }
 
 export default function OrderMonitor() {
+    const { user } = useContext(AuthContext);
     const [orderList, setOrderList] = useState([]);
     const [loading, setLoading] = useState(true);
     const [selectedKOT, setSelectedKOT] = useState(null);
     const [kotLoading, setKotLoading] = useState(false);
     const [filterStatus, setFilterStatus] = useState('All');
     const [autoRefresh, setAutoRefresh] = useState(true);
+    const [streamMode, setStreamMode] = useState('sse');
 
     const fetchOrders = useCallback(() => {
         ordersApi.getAll()
@@ -118,9 +125,67 @@ export default function OrderMonitor() {
 
     useEffect(() => {
         fetchOrders();
-        if (!autoRefresh) return;
-        const interval = setInterval(fetchOrders, 15000);
-        return () => clearInterval(interval);
+        if (!autoRefresh) {
+            setStreamMode('off');
+            return;
+        }
+
+        let pollInterval = null;
+        let es = null;
+
+        const startPolling = () => {
+            setStreamMode('polling');
+            if (!pollInterval) {
+                pollInterval = setInterval(fetchOrders, 15000);
+            }
+        };
+
+        const handleIncoming = (event) => {
+            try {
+                const payload = JSON.parse(event.data);
+                const incoming = payload?.order || payload;
+                if (incoming && incoming.order_id) {
+                    setOrderList(prev => {
+                        const exists = prev.some(o => o.order_id === incoming.order_id);
+                        return exists
+                            ? prev.map(o => (o.order_id === incoming.order_id ? { ...o, ...incoming } : o))
+                            : [incoming, ...prev];
+                    });
+                    setSelectedKOT(prev =>
+                        prev && prev.order_id === incoming.order_id
+                            ? { ...prev, status: incoming.status }
+                            : prev
+                    );
+                } else if (payload?.type !== 'connected' && payload?.type !== 'ping') {
+                    fetchOrders();
+                }
+            } catch {
+                // Ignore keepalive / non-JSON comments
+            }
+        };
+
+        const token = localStorage.getItem('token');
+        if (typeof EventSource !== 'undefined' && token) {
+            const url = `${API_URL}/orders/stream?token=${encodeURIComponent(token)}`;
+            es = new EventSource(url);
+            es.onopen = () => setStreamMode('sse');
+            es.onmessage = handleIncoming;
+            es.addEventListener('order_created', handleIncoming);
+            es.addEventListener('order_updated', handleIncoming);
+            es.addEventListener('status_updated', handleIncoming);
+            es.onerror = () => {
+                es.close();
+                es = null;
+                startPolling();
+            };
+        } else {
+            startPolling();
+        }
+
+        return () => {
+            if (es) es.close();
+            if (pollInterval) clearInterval(pollInterval);
+        };
     }, [fetchOrders, autoRefresh]);
 
     const handleStatusChange = async (orderId, newStatus) => {
@@ -160,10 +225,22 @@ export default function OrderMonitor() {
                         <ClipboardList className="text-clay" size={24} /> Order monitor
                     </h2>
                     <p className="text-sm text-ink-soft mt-1">
-                        Live feed of voice, kiosk and POS orders as they hit the kitchen.
+                        Live feed of voice, kiosk and POS orders for{' '}
+                        <span className="font-bold text-ink">{user?.restaurantName || 'Standard Restaurant'}</span>.
                     </p>
                 </div>
                 <div className="flex items-center gap-3">
+                    {streamMode === 'sse' && (
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-basil bg-basil-soft px-2.5 py-1 rounded-full border border-basil/25">
+                            <span className="w-2 h-2 rounded-full bg-basil animate-pulse" />
+                            Live stream
+                        </span>
+                    )}
+                    {streamMode === 'polling' && (
+                        <span className="text-[11px] font-semibold text-ink-mute bg-sand px-2.5 py-1 rounded-full border border-line">
+                            Polling (15s)
+                        </span>
+                    )}
                     <label className="flex items-center gap-2 text-xs font-semibold text-ink-soft cursor-pointer select-none">
                         <input type="checkbox" checked={autoRefresh}
                             onChange={e => setAutoRefresh(e.target.checked)}
@@ -218,9 +295,18 @@ export default function OrderMonitor() {
                             {[...Array(3)].map((_, i) => <div key={i} className="skeleton h-44" />)}
                         </div>
                     ) : filtered.length === 0 ? (
-                        <div className="card p-16 text-center">
-                            <ClipboardList size={36} className="mx-auto mb-3 text-ink-mute opacity-40" />
-                            <p className="text-sm text-ink-soft font-medium">No orders in this status.</p>
+                        <div className="card p-16 text-center space-y-3">
+                            <ClipboardList size={36} className="mx-auto text-ink-mute opacity-40" />
+                            <p className="text-sm text-ink-soft font-medium">
+                                {filterStatus !== 'All' && orderList.length > 0
+                                    ? `No orders in ${filterStatus} (${orderList.length} total in other statuses).`
+                                    : 'No orders in this status.'}
+                            </p>
+                            {filterStatus !== 'All' && orderList.length > 0 && (
+                                <button onClick={() => setFilterStatus('All')} className="btn btn-ghost text-xs">
+                                    Show all {orderList.length} orders
+                                </button>
+                            )}
                         </div>
                     ) : (
                         <div className="space-y-4">
@@ -243,14 +329,22 @@ export default function OrderMonitor() {
                     {kotLoading ? (
                         <div className="skeleton h-96" />
                     ) : selectedKOT ? (
-                        <div className="card overflow-hidden xl:sticky xl:top-24">
-                            <div className="px-5 py-4 border-b border-line bg-saffron-soft">
-                                <p className="text-xs font-extrabold text-saffron-dark uppercase tracking-wider">
-                                    {selectedKOT.kot_id}
-                                </p>
-                                <p className="text-ink-soft text-sm mt-0.5">
-                                    {selectedKOT.order_id} · Table {selectedKOT.table_number}
-                                </p>
+                        <div className="card overflow-hidden xl:sticky xl:top-24 kot-printable">
+                            <div className="px-5 py-4 border-b border-line bg-saffron-soft flex items-start justify-between gap-3">
+                                <div>
+                                    <p className="text-xs font-extrabold text-saffron-dark uppercase tracking-wider">
+                                        {selectedKOT.kot_id}
+                                    </p>
+                                    <p className="text-ink-soft text-sm mt-0.5">
+                                        {selectedKOT.order_id} · Table {selectedKOT.table_number}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => window.print()}
+                                    className="btn btn-ghost text-xs py-1.5 px-2.5 no-print">
+                                    <Printer size={13} /> Print KOT
+                                </button>
                             </div>
 
                             <div className="p-5 space-y-4">

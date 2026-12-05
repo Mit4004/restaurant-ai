@@ -1,10 +1,11 @@
 import React, { useEffect, useState, useContext } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
     BarChart, Bar, PieChart, Pie, Cell,
     Tooltip, ResponsiveContainer, XAxis, YAxis, CartesianGrid, AreaChart, Area
 } from 'recharts';
-import { TrendingUp, ShoppingBag, IndianRupee, Award, Zap, Store, AlertCircle } from 'lucide-react';
-import { analytics } from '../api';
+import { TrendingUp, ShoppingBag, IndianRupee, Award, Zap, Store, AlertCircle, ClipboardList, ArrowRight } from 'lucide-react';
+import { analytics, orders as ordersApi } from '../api';
 import { AuthContext } from '../context/AuthContext';
 import { motion } from 'framer-motion';
 
@@ -69,22 +70,41 @@ const CustomTooltip = ({ active, payload, label }) => {
 
 export default function Dashboard() {
     const { user } = useContext(AuthContext);
+    const navigate = useNavigate();
     const [kpis, setKpis] = useState(null);
     const [trends, setTrends] = useState([]);
     const [items, setItems] = useState([]);
+    const [liveOrders, setLiveOrders] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 
     useEffect(() => {
-        Promise.all([analytics.getRevenue(), analytics.getMenu(), analytics.getTrends()])
-            .then(([rev, menu, trend]) => {
+        Promise.all([
+            analytics.getRevenue(),
+            analytics.getMenu(),
+            analytics.getTrends(),
+            ordersApi.getAll().catch(() => []),
+        ])
+            .then(([rev, menu, trend, ordersList]) => {
                 setKpis(rev);
                 setItems(menu.items || []);
                 setTrends(trend || []);
+                setLiveOrders(Array.isArray(ordersList) ? ordersList : []);
             })
             .catch(err => setError(err.response?.data?.error || 'Could not reach the analytics engine.'))
             .finally(() => setLoading(false));
     }, []);
+
+    const NEXT_STATUS = { CONFIRMED: 'PREPARING', PREPARING: 'READY', READY: 'SERVED' };
+    const handleAdvanceOrder = async (orderId, nextStatus) => {
+        const prev = liveOrders;
+        setLiveOrders(list => list.map(o => o.order_id === orderId ? { ...o, status: nextStatus } : o));
+        try {
+            await ordersApi.setStatus(orderId, nextStatus);
+        } catch {
+            setLiveOrders(prev);
+        }
+    };
 
     const topItems = [...items]
         .sort((a, b) => (b.total_volume || 0) - (a.total_volume || 0))
@@ -131,6 +151,96 @@ export default function Dashboard() {
                 </motion.div>
             )}
 
+            {/* Live MongoDB Store Pulse */}
+            {!loading && kpis && (kpis.live_orders !== undefined || kpis.live_revenue !== undefined) && (
+                <motion.div variants={itemVariants}
+                    className="card p-4 px-6 flex items-center justify-between flex-wrap gap-4 border-basil/25 bg-basil-soft/40">
+                    <div className="flex items-center gap-2.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-basil animate-pulse" />
+                        <span className="text-xs font-bold uppercase tracking-wider text-basil">
+                            Live store orders (MongoDB)
+                        </span>
+                    </div>
+                    <div className="flex items-center gap-6 flex-wrap text-sm">
+                        <div>
+                            <span className="text-ink-mute text-xs font-semibold mr-2">Live orders</span>
+                            <span className="font-extrabold text-ink">
+                                {Number(kpis.live_orders || 0).toLocaleString('en-IN')}
+                            </span>
+                        </div>
+                        <div>
+                            <span className="text-ink-mute text-xs font-semibold mr-2">Live revenue</span>
+                            <span className="font-extrabold text-clay">
+                                {inr(kpis.live_revenue || 0)}
+                            </span>
+                        </div>
+                        {kpis.live_profit !== undefined && (
+                            <div>
+                                <span className="text-ink-mute text-xs font-semibold mr-2">Live est. profit</span>
+                                <span className="font-extrabold text-basil">
+                                    {inr(kpis.live_profit || 0)}
+                                </span>
+                            </div>
+                        )}
+                        <button onClick={() => navigate('/orders')}
+                            className="btn btn-primary text-xs py-2 px-3.5 flex items-center gap-1.5">
+                            <ClipboardList size={14} /> Manage orders <ArrowRight size={13} />
+                        </button>
+                    </div>
+                </motion.div>
+            )}
+
+            {/* Recent live orders quick-action strip */}
+            {!loading && liveOrders.length > 0 && (
+                <motion.div variants={itemVariants} className="card p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                            <ClipboardList size={16} className="text-clay" />
+                            <h3 className="text-sm font-extrabold text-ink">Incoming live orders</h3>
+                        </div>
+                        <button onClick={() => navigate('/orders')}
+                            className="text-xs font-bold text-clay hover:underline flex items-center gap-1">
+                            Open Order Monitor <ArrowRight size={12} />
+                        </button>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {liveOrders.slice(0, 6).map(order => {
+                            const next = NEXT_STATUS[order.status];
+                            return (
+                                <div key={order.order_id}
+                                    className="p-3.5 rounded-xl bg-sand/70 border border-line flex flex-col justify-between gap-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-extrabold text-ink">{order.order_id}</span>
+                                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-surface border border-line text-ink-soft">
+                                            {order.status}
+                                        </span>
+                                    </div>
+                                    <div className="text-xs text-ink-soft truncate">
+                                        {(order.items || []).map(i => `${i.qty}× ${i.item}`).join(', ')}
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-line/60">
+                                        <span className="text-xs font-extrabold text-ink">
+                                            ₹{order.total} · <span className="font-medium text-ink-mute">{order.table_number || 'Takeaway'}</span>
+                                        </span>
+                                        {next ? (
+                                            <button onClick={() => handleAdvanceOrder(order.order_id, next)}
+                                                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-clay-soft text-clay border border-clay/25 hover:brightness-95">
+                                                Mark {next.toLowerCase()}
+                                            </button>
+                                        ) : (
+                                            <button onClick={() => navigate('/orders')}
+                                                className="text-[11px] font-bold text-ink-mute hover:text-ink">
+                                                View KOT
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </motion.div>
+            )}
+
             {/* KPI Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
                 {loading ? (
@@ -140,7 +250,7 @@ export default function Dashboard() {
                         <KPICard icon={<IndianRupee size={22} />}
                             label="Store revenue"
                             value={lakh(kpis.total_revenue)}
-                            sub="Actual performance"
+                            sub={kpis.live_revenue ? `+ ${inr(kpis.live_revenue)} live POS` : 'Actual performance'}
                             benchmark={lakh(kpis.market_avg_revenue)}
                             color="#C0472F" />
 
@@ -160,7 +270,7 @@ export default function Dashboard() {
                         <KPICard icon={<Award size={22} />}
                             label="Orders"
                             value={Number(kpis.total_orders || 0).toLocaleString('en-IN')}
-                            sub="Demand velocity"
+                            sub={kpis.live_orders ? `${kpis.live_orders} live POS orders` : 'Demand velocity'}
                             color="#3B5BA5" />
                     </>
                 ) : null}

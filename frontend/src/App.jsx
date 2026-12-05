@@ -108,10 +108,13 @@ function TopBar() {
 // ── Protected Route ────────────────────────────────────────────────────
 const ProtectedRoute = ({ children, allowedRoles }) => {
     const { isAuthenticated, loading, user } = useContext(AuthContext);
+    const location = useLocation();
     if (loading) return null;
     if (!isAuthenticated) return <Navigate to="/login" replace />;
     if (allowedRoles && !allowedRoles.includes(user?.role)) {
-        return <Navigate to={user?.role === 'admin' ? '/' : '/home'} replace />;
+        const target = user?.role === 'admin' ? '/' : user?.role === 'user' ? '/home' : '/login';
+        if (target === location.pathname) return <Navigate to="/login" replace />;
+        return <Navigate to={target} replace />;
     }
     return children;
 };
@@ -142,7 +145,7 @@ const AppRoutes = () => {
     const fallback = !isAuthenticated ? '/login' : (user?.role === 'admin' ? '/' : '/home');
 
     return (
-        <AnimatePresence mode="wait">
+        <AnimatePresence>
             <Routes location={location} key={location.pathname}>
                 <Route path="/login"    element={<PublicOnlyRoute><PageWrapper><Login /></PageWrapper></PublicOnlyRoute>} />
                 <Route path="/register" element={<PublicOnlyRoute><PageWrapper><Register /></PageWrapper></PublicOnlyRoute>} />

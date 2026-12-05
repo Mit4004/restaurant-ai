@@ -1,6 +1,6 @@
 import React, { useState, useContext } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ChefHat, Lock, Mail, User, Store, ChevronDown } from 'lucide-react';
+import { ChefHat, Lock, Mail, User, Store, ChevronDown, Key } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
 import { auth as authApi } from '../api';
 
@@ -10,6 +10,7 @@ export default function Register() {
     const [password, setPassword] = useState('');
     const [role, setRole] = useState('user');
     const [restaurantName, setRestaurantName] = useState("Domino's Pizza");
+    const [inviteCode, setInviteCode] = useState('');
     const [error, setError] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const { login } = useContext(AuthContext);
@@ -17,13 +18,25 @@ export default function Register() {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        setIsLoading(true);
         setError('');
+        const trimmedRestaurant = restaurantName.trim();
+        if (role === 'admin' && !trimmedRestaurant) {
+            setError('Please enter your restaurant name.');
+            return;
+        }
+        setIsLoading(true);
         try {
-            const res = await authApi.register({
-                name, email, password, role,
-                restaurantName: role === 'admin' ? restaurantName : 'Standard Restaurant',
-            });
+            const payload = {
+                name: name.trim(),
+                email: email.trim(),
+                password,
+                role,
+                restaurantName: role === 'admin' ? trimmedRestaurant : 'Standard Restaurant',
+            };
+            if (role === 'admin' && inviteCode.trim()) {
+                payload.inviteCode = inviteCode.trim();
+            }
+            const res = await authApi.register(payload);
             if (res.token) {
                 login(res.user, res.token);
                 navigate(res.user.role === 'admin' ? '/' : '/home', { replace: true });
@@ -100,17 +113,30 @@ export default function Register() {
                     </div>
 
                     {role === 'admin' && (
-                        <div className="space-y-1.5 animate-in">
-                            <label className="text-sm font-semibold text-ink block">Restaurant name</label>
-                            <div className="relative">
-                                <Store size={17} className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-mute" />
-                                <input type="text" value={restaurantName} onChange={(e) => setRestaurantName(e.target.value)}
-                                    required className="field pl-11" placeholder="e.g. Domino's Pizza" />
+                        <>
+                            <div className="space-y-1.5 animate-in">
+                                <label className="text-sm font-semibold text-ink block">Restaurant name</label>
+                                <div className="relative">
+                                    <Store size={17} className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-mute" />
+                                    <input type="text" value={restaurantName} onChange={(e) => setRestaurantName(e.target.value)}
+                                        required className="field pl-11" placeholder="e.g. Domino's Pizza" />
+                                </div>
+                                <p className="text-[11px] text-ink-mute">
+                                    This links your dashboard to a restaurant in the market registry.
+                                </p>
                             </div>
-                            <p className="text-[11px] text-ink-mute">
-                                This links your dashboard to a restaurant in the market registry.
-                            </p>
-                        </div>
+
+                            <div className="space-y-1.5 animate-in">
+                                <label className="text-sm font-semibold text-ink block">
+                                    Invite code <span className="text-xs font-normal text-ink-mute">(optional)</span>
+                                </label>
+                                <div className="relative">
+                                    <Key size={17} className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-mute" />
+                                    <input type="text" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)}
+                                        className="field pl-11" placeholder="Required if admin invite code is enabled" />
+                                </div>
+                            </div>
+                        </>
                     )}
 
                     <button type="submit" disabled={isLoading} className="btn btn-primary w-full py-3.5 mt-2">

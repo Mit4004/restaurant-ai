@@ -25,8 +25,13 @@ function ItemChip({ children, tone }) {
     );
 }
 
-function ComboCard({ rule, rank }) {
-    const savings = Math.round((rule.original_price || 0) - (rule.combo_price || 0));
+function ComboCard({ rule, rank, isLive = false }) {
+    const originalPrice = Number(rule.original_price || 0);
+    const comboPrice = Number(rule.combo_price || 0);
+    const savings = Math.max(0, Math.round(originalPrice - comboPrice));
+    const antecedents = Array.isArray(rule.antecedents) ? rule.antecedents : [];
+    const consequents = Array.isArray(rule.consequents) ? rule.consequents : [];
+    const liveCount = rule.co_occurrence_count ?? rule.count;
 
     return (
         <motion.div variants={cardVariants} className="card kpi-hover p-6">
@@ -34,37 +39,39 @@ function ComboCard({ rule, rank }) {
             <div className="flex items-start justify-between gap-3 mb-5">
                 <div className="flex items-center gap-3">
                     <div className="w-9 h-9 rounded-xl flex items-center justify-center text-sm font-extrabold text-white"
-                        style={{ background: 'linear-gradient(135deg,#C0472F,#E08A3C)' }}>
+                        style={{ background: isLive ? 'linear-gradient(135deg,#2F7D5B,#3A9670)' : 'linear-gradient(135deg,#C0472F,#E08A3C)' }}>
                         {rank}
                     </div>
                     <div>
-                        <p className="text-xs font-bold text-ink">Bought together</p>
+                        <p className="text-xs font-bold text-ink">
+                            {isLive ? 'Live store co-occurrence' : 'Bought together'}
+                        </p>
                         <p className="text-[11px] text-ink-mute">
-                            {(rule.support * 100).toFixed(1)}% of orders · {rule.lift}× lift
+                            {((rule.support || 0) * 100).toFixed(1)}% of orders · {rule.lift || 1}× lift
                         </p>
                     </div>
                 </div>
                 <span className="badge badge-increase whitespace-nowrap">
-                    +{rule.profit_uplift_pct}% profit
+                    {isLive && liveCount ? `${liveCount}× ordered` : `+${rule.profit_uplift_pct || 0}% profit`}
                 </span>
             </div>
 
             {/* Items */}
             <div className="flex flex-wrap items-center gap-2 mb-5">
-                {rule.antecedents.map((item, i) => <ItemChip key={i} tone="clay">{item}</ItemChip>)}
+                {antecedents.map((item, i) => <ItemChip key={i} tone="clay">{item}</ItemChip>)}
                 <Plus size={15} className="text-ink-mute" />
-                {rule.consequents.map((item, i) => <ItemChip key={i} tone="saffron">{item}</ItemChip>)}
+                {consequents.map((item, i) => <ItemChip key={i} tone="saffron">{item}</ItemChip>)}
             </div>
 
             {/* Pricing strip */}
             <div className="grid grid-cols-4 gap-2 pt-4 border-t border-line">
                 <div>
                     <p className="text-[10px] uppercase tracking-wider font-bold text-ink-mute mb-0.5">Separate</p>
-                    <p className="font-semibold text-ink-mute line-through text-sm">₹{Math.round(rule.original_price)}</p>
+                    <p className="font-semibold text-ink-mute line-through text-sm">₹{Math.round(originalPrice)}</p>
                 </div>
                 <div>
                     <p className="text-[10px] uppercase tracking-wider font-bold text-ink-mute mb-0.5">Combo</p>
-                    <p className="text-lg font-extrabold text-clay leading-tight">₹{Math.round(rule.combo_price)}</p>
+                    <p className="text-lg font-extrabold text-clay leading-tight">₹{Math.round(comboPrice)}</p>
                 </div>
                 <div>
                     <p className="text-[10px] uppercase tracking-wider font-bold text-ink-mute mb-0.5">Guest saves</p>
@@ -81,12 +88,31 @@ function ComboCard({ rule, rank }) {
 
 export default function CombosPage() {
     const [combos, setCombos] = useState([]);
+    const [storeCombos, setStoreCombos] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 
     useEffect(() => {
-        combosApi.getAll()
-            .then(data => setCombos(data || []))
+        Promise.all([
+            combosApi.getAll(),
+            combosApi.getStore().catch(() => [])
+        ])
+            .then(([marketData, storeData]) => {
+                if (Array.isArray(marketData)) {
+                    setCombos(marketData);
+                } else if (marketData && typeof marketData === 'object') {
+                    setCombos(marketData.market_combos || []);
+                    if (Array.isArray(marketData.store_combos)) {
+                        setStoreCombos(marketData.store_combos);
+                    }
+                }
+
+                if (Array.isArray(storeData) && storeData.length > 0) {
+                    setStoreCombos(storeData);
+                } else if (storeData && Array.isArray(storeData.store_combos)) {
+                    setStoreCombos(storeData.store_combos);
+                }
+            })
             .catch(err => setError(err.response?.data?.error || 'Could not load combo recommendations.'))
             .finally(() => setLoading(false));
     }, []);
@@ -145,22 +171,45 @@ export default function CombosPage() {
                 ))}
             </div>
 
-            {/* Combo grid */}
+            {/* Live store combos */}
+            {!loading && storeCombos.length > 0 && (
+                <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                        <h3 className="eyebrow flex items-center gap-2 text-basil">
+                            <span className="w-2 h-2 rounded-full bg-basil animate-pulse" />
+                            Live store combos (from your orders)
+                        </h3>
+                        <span className="badge badge-star">{storeCombos.length} live</span>
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                        {storeCombos.map((rule, i) => (
+                            <ComboCard key={`store-${i}`} rule={rule} rank={i + 1} isLive />
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* Market combo grid */}
             {loading ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                     {[...Array(4)].map((_, i) => <div key={i} className="skeleton h-56" />)}
                 </div>
-            ) : combos.length === 0 ? (
+            ) : combos.length === 0 && storeCombos.length === 0 ? (
                 <div className="card p-16 text-center">
                     <Layers size={36} className="mx-auto mb-3 text-ink-mute opacity-40" />
                     <p className="text-sm text-ink-soft font-medium">No combo rules available.</p>
                     <p className="text-xs text-ink-mute mt-1">Run the Python ML pipeline to generate them.</p>
                 </div>
-            ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                    {combos.map((rule, i) => <ComboCard key={i} rule={rule} rank={i + 1} />)}
+            ) : combos.length > 0 ? (
+                <div className="space-y-3">
+                    {storeCombos.length > 0 && (
+                        <h3 className="eyebrow">Market benchmark combos</h3>
+                    )}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                        {combos.map((rule, i) => <ComboCard key={i} rule={rule} rank={i + 1} />)}
+                    </div>
                 </div>
-            )}
+            ) : null}
         </motion.div>
     );
 }
